@@ -2,6 +2,74 @@
 
 中文正式文档写作 skill：**技术标书、方案设计报告、测试报告、周报**；其余文档走常规兜底。根目录 `SKILL.md` 是唯一入口，skill 内部把它当作强制指令集执行。
 
+## 技术标快速开始
+
+技术标采用[独立项目工作流](references/technical-proposal.md)。让助手使用 technical-proposal-expert 撰写技术标，按选项选择篇幅、资料路径和输出位置。助手负责拆解条款、写作和语义评审，Python 负责资料副本、检索、断点恢复、预算、正式稿检查与 Word 导出。命令不联网调用模型。在线内部库需要运行环境提供已授权的检索连接。
+
+## 用 uv 安装（推荐）
+
+需要 uv 和 Python 3.11 或更高版本。无需 Node.js 或 npm。当前版本从本地仓库或构建好的 wheel 安装，未发布到 PyPI。在联网环境的仓库根目录运行：
+
+```bash
+uvx --from . technical-proposal-expert install
+uvx --from . technical-proposal-expert doctor
+```
+
+默认安装到 `~/.agents/skills/technical-proposal-expert`。Claude Code 用 `--agent claude`，Cursor 用 `--agent cursor`，也可以用 `--dest "/完整路径/technical-proposal-expert"`。同一工具只保留一个副本。检查与更新时沿用安装目标选项。
+
+安装器先在临时目录创建独立 .venv，按锁定的版本和摘要安装二进制依赖，测试中文 Word 读写后放入目标目录。日常使用不需要激活环境、访问软件源或运行 uvx。重新开启助手会话后，试说「用 technical-proposal-expert 写一份技术标，先让我选择篇幅和资料来源」。
+
+更新仓库代码后执行：
+
+```bash
+uvx --refresh --from . technical-proposal-expert update
+```
+
+update 只处理安装器登记的文件和专用 .venv。其他自定义文件保留。手动改动过受管文件时会停止，先比较差异并在其他路径安装。旧版手动安装的目录不会自动接管。勿将项目成果放入 .venv，更新时会重建整个环境。更新前请停止使用该 Skill 的任务。doctor 检查受管文件摘要、解释器、运行依赖和中文 Word 回读，并提示是否可用 soffice。
+
+## 内网离线部署
+
+**联网准备机**应使用与目标机匹配的操作系统、CPU 架构、CPython 主次版本及兼容的系统运行库。进入仓库，用匹配的解释器执行：
+
+```bash
+python3 scripts/build_offline.py
+```
+
+将 `dist/technical-proposal-expert-版本-系统-架构-cp版本.zip` 传到内网，完整解压。包内包含安装器 wheel、Skill、知识库、运行依赖 wheels 和 offline.py。无需复制代码仓库、原机 .venv 或 uv 缓存。打包前检查 references、knowledge、examples 中的 Markdown 均允许分发，用户项目请始终存放在仓库外。
+
+**内网目标机**需已有 uv 可执行文件（位于 PATH）和匹配的 CPython，二者不包含在包内。进入解压后的目录执行以下命令，Windows 可将 python3 替换为匹配版本的 python：
+
+```bash
+python3 offline.py install
+python3 offline.py doctor
+```
+
+也可追加 `--agent claude`、`--agent cursor` 或 `--dest 完整目录`。更新时从新版解压目录运行 `python3 offline.py update`。此入口强制 uv 离线、禁用远程索引及 Python 下载，缺失依赖会停止。保留离线包供日后诊断。离线部署覆盖本地 Skill 和 Python 工具，模型与内部检索服务需由宿主环境提供。
+
+## 开发与验证
+
+在仓库中直接调试可使用以下命令，无需安装到助手目录：
+
+```bash
+uv sync --locked
+uv run --locked python scripts/bid.py --help
+uv run --locked python -m unittest discover -s scripts
+uv build
+```
+
+先构建匹配当前解释器的离线包，测试会自动包含空缓存部署、升级保护和缺失依赖检查。安装器入口仅用标准库，运行依赖在 pyproject.toml 的 runtime 组中。更新版本约束后运行以下命令，并一并提交两个锁定文件：
+
+```bash
+uv lock
+uv export --locked --only-group runtime --no-annotate --no-header -o requirements.txt
+```
+
+按页数限制自动复核还需要 soffice 和可用中文字体。通过项目内的 .venv 运行，不要将环境或私有项目打包进 Skill。可参考[设计与验收用例](docs/技术标写作系统设计.md)、[排版样稿](docs/prototype/技术标排版样稿.md)。项目默认独立保存，建议在仓库外创建。不要让旧索引脚本接触原件。
+
+## 其他文种和旧版索引说明
+
+下文中的素材库、旧版索引与逐千字确认流程仅适用于非技术标场景。技术标专用工作流优先。
+
 ## 为什么有它
 
 写技术标书和设计报告时，最常见的质量问题是「泛泛而谈」：实现方案只有概念词（微服务、高可用、大数据），没有选型理由、机制细节、指标支撑。本 skill 用三件事解决这个问题：
@@ -12,9 +80,9 @@
 
 再加上零分点（标书正文禁止分点）、禁词表、「待确认」不编造、交付前复核清单等约束，保证输出有格式、有深度、可核验。
 
-## 安装
+## 兼容旧版的手动安装
 
-把整个仓库克隆到 skills 目录，**安装目录名统一为 `technical-proposal-expert`**：
+仅用于不使用 uv 安装器的情况。技术标还需在对应克隆目录内创建 .venv 并安装 requirements.txt。把整个仓库克隆到 skills 目录，**安装目录名统一为 `technical-proposal-expert`**：
 
 ```bash
 # Cursor
@@ -136,4 +204,4 @@ python ~/.cursor/skills/technical-proposal-expert/scripts/index_materials.py
 ## 当前状态与边界
 
 - 知识库已有 46 份内容：20 份 GJB 438C 文档模板 + 26 份技术卡片（微服务 / 云原生 / 大数据 / 物联网 / 测试 / 高可用 / 等保 / 信创 / 数据治理），来源见 `knowledge/00-来源登记.md`；`AI与视频分析 / 低代码与BPM / 移动端` 等目录仍待补充卡片
-- 素材仅支持 `.md` / `.txt`，其他格式先转换
+- 仅旧版索引限 `.md` / `.txt`。技术标另支持 DOCX、文本 PDF、XLSX，扫描件需另做 OCR。

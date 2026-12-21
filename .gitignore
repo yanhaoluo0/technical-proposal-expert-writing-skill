@@ -13,3 +13,12 @@ __pycache__/
 
 # firecrawl 抓取的中间产物（本地缓存与搜索结果）
 .firecrawl/
+
+# 独立运行环境及技术标项目
+.venv/
+*.bid/
+
+# uv 构建与离线交付
+dist/
+build/
+*.egg-info/

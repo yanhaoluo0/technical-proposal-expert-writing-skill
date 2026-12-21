@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "technical-proposal-expert"
+version = "1.0.0"
+description = "中文技术标 Skill 安装与环境诊断工具"
+requires-python = ">=3.11"
+
+[project.scripts]
+technical-proposal-expert = "proposal_installer:main"
+
+[dependency-groups]
+runtime = [
+    "python-docx>=1.2,<2",
+    "openpyxl>=3.1,<4",
+    "pypdf>=5,<7",
+]
+
+[tool.uv]
+default-groups = ["runtime"]
+
+[tool.hatch.build]
+include = [
+    "/proposal_installer/*.py",
+    "/SKILL.md",
+    "/references/*.md",
+    "/examples/*.md",
+    "/knowledge/**/*.md",
+    "/scripts/bid.py",
+    "/scripts/bid_sources.py",
+    "/scripts/bid_word.py",
+    "/scripts/index_materials.py",
+    "/requirements.txt",
+]
+exclude = ["**/.*/**", "**/*.bid/**"]
+
+[tool.hatch.build.targets.wheel]
+dev-mode-dirs = ["."]
+exclude = ["/SKILL.md", "/requirements.txt"]
+
+[tool.hatch.build.targets.wheel.sources]
+"references" = "proposal_installer/skill/references"
+"examples" = "proposal_installer/skill/examples"
+"knowledge" = "proposal_installer/skill/knowledge"
+"scripts" = "proposal_installer/skill/scripts"
+
+[tool.hatch.build.targets.wheel.force-include]
+"SKILL.md" = "proposal_installer/skill/SKILL.md"
+"requirements.txt" = "proposal_installer/skill/requirements.txt"
