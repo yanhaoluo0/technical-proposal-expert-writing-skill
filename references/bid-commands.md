@@ -14,8 +14,21 @@
 - `bid init` 新建项目，已有目录拒绝覆盖。仅在明确选择内置卡片时加 `--builtin`。续写直接用 status，未建立计划时读 sources/manifest.json 和 project.json 继续。
 - `bid import tender 路径1 路径2` 单次导入同用途文件。角色为 tender 招标依据、proof 已核实能力证明、reference 历史参考、draft 原稿、style 样式参考。按 added 里的 ID 追溯。原件只读，副本在 sources/snapshots，后续清洗改 work/text。粘贴条款可直接写入计划，origin 记用户粘贴位置。检查 issues 和 skipped，抽查表格、跨页内容、扫描图及 Excel 公式结果。无本地材料不调用 import。
 - `bid style 资料ID` 查看样式副本的页边距、内置样式中明确设置的字号和字体。空值需另核，支持项写入计划 word。不会完整复制模板。
-- `bid search 关键词 同义词 --limit 6` 对激活的工作副本和已启用卡片按正文、标题和文件名匹配排序。可加 `--role tender` 等，内置为 builtin。返回来源 ID、工作文本起止行和原段。用词拆分查询，回查相邻行，长行有重叠。内置路径相对 knowledge/。不要将预览当作完整招标依据。
-- 手动处理工作文本后用 `bid index` 重建索引。更新资料先 import，确认新副本可用再 `bid retire 旧ID ...`。仅停用，不删快照。索引重建失败先重试 index，禁止继续使用旧结果。招标材料变动后必须重新核对依据与计划。
+- 技术标 1.1 起使用 Tantivy 本地索引。旧项目先执行 `bid index`，从已导入的工作副本建库，勿重读用户原件。import、retire 自动增量更新。手改工作文本后先 index 再检索。新版不使用旧 work/index.sqlite，迁移不会删除旧数据。
+- `bid search "业务请求号" "重复受理" --limit 10` 返回按相关性排序的候选数组。支持 `--role tender`、`--source 资料ID`、`--offset 10`、`--exact`（只查规范化词元短语，关闭扩展与部分命中，多词按或连接）。limit 为 1–100，offset 为 0–1000。id 是切片 ID，source 是资料 ID，含 file、title、role、start、end、revision、score、body。不把分数当成置信度或证明。数字、单位和否定条件须对照原文。
+- `bid fetch 切片ID --neighbors 1` 以 id 定位版本，核对项目工作文本对应字节，取回命中正文与同来源前后各一段。可选 `--role`、`--source` 限定范围，neighbors 为 0–8。start/end 是工作文本行号（从 1 开始，含两端），byte_start/byte_end 为 UTF-8 字节区间（从 0 开始，右端不含）。保留 PDF 页、DOCX 段落或表行、工作表及单元格标记。抽取文本不代表原始文件完整版式。长行切片有重叠，引用时去重。
+- `bid context T1` 默认根据 focus 或标题及关联条款生成至多 5 个查询。任务可填 `"queries":["故障恢复 判定条件","重复受理 异常路径","验收方法"]`（最多 8 条）及 search_role、search_source。retrieval 为多查询排名融合、去重、限量并经 fetch 核对的候选证据，最多 6 条，同一来源最多 2 条。空数组表示未命中。强制依据须额外按 tender 查，证明按 proof 查。无额外检索授权时按允许来源限制，必要时用 `--no-search` 或 queries 空数组。额外检索只在授权的本地项目内进行。
+- 采纳本地技术依据时，用 fetch 检查前提及边界，在任务 sources 登记本地来源 ID（内置卡片除外），另填 `"citations":[{"id":"命中切片ID","quote":"切片内的连续原文","claim":"该段支持的结论"}]`，提交 plan 后重新读取 context。pinned 为锁定的依据。只对允许留存的本地资料使用，绝不把受限在线库内容填入这些字段。对要求本地依据的任务设 `"require_citations":true`。缺证、引文不符、切片版本失效、资料停用会阻断通过。程序只验证原文存在，评审还须核实结论是否成立。
+- 更新资料先 import 并核对，再 `bid retire 旧ID ...`。停用不删除原始快照。若报索引过期，先 index，重新 search 和 fetch，核对新版依据和引用，再重审。不得用旧缓存绕过。单项目只允许一个写入者，禁止并行更新资料和计划。
+
+## 1.2 离线向量与重排
+
+首次有授权本地文档时，给「中文精度优先 / 百万库日常检索 / 仅词法」选项。询问已解压的模型根目录（直接含四个模型子目录），已配置 BID_MODELS 时可沿用。不要扫描其他目录或自行联网下载。没有模型时明确说明尚未启用，提供「指定模型包 / 本次仅词法」选项。禁留存的在线资料不可向量化。
+
+1. 同批 import 结束后执行一次 `bid vectors --models 模型目录 --encoder bge-small-zh-v1.5 --profile quality`。中文精度优先默认使用这一组。大库可选 `bid vectors --models 模型目录 --encoder potion-multilingual-128M --profile fast`。命令会读取本项目工作文本和已启用的内置卡片，批量建立向量索引。索引、模型和引用资料都在本地，不向外部发送查询。
+2. 后续 `bid search` 和 `bid context` 自动使用已建索引。按需给 search 加 `--mode lexical`（BM25）、dense（仅向量）、hybrid（双路融合）、fast（轻量重排）或 quality（精度重排）。任务里的 search_mode 也支持同样设置。切换重排无需重算向量。重点章节可用 quality 复核日常结果。--exact 始终走词法。混合查询 offset + limit 不超过 100，建议一次取 10 条并在结果内选择。
+3. 每批 index、import 或 retire 后再执行 `bid vectors`，复用未变更文件的向量并重建映射，之后重开 reader。更换模型位置时显式传 --models 并核对 BID_MODELS。更新失败、模型缺失或版本不符时报告原因，禁止冒充混合结果。资料全部停用后不再查询旧索引。
+4. 相似度及重排分数只用于排序。向量检索可能为无关问题返回近邻，只有 fetch 核实了原文、工况、对象、版本和适用边界后才准引用。先核对原始条款与证明附件，再补技术参考。不得根据模型名或命中分断言合规。精排有 token 长度上限，核对长段时须回读完整切片与上下文。
 
 ## 规划
 

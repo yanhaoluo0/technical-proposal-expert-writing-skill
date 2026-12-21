@@ -73,6 +73,10 @@ class InstallerTest(unittest.TestCase):
             subprocess.check_output([*bid, "search", "幂等"], env=self.env)
         )
         self.assertTrue(any("Kafka" in row["file"] for row in found))
+        fetched = json.loads(
+            subprocess.check_output([*bid, "fetch", found[0]["id"]], env=self.env)
+        )
+        self.assertEqual(fetched["body"], found[0]["body"])
         skill = self.dest / "SKILL.md"
         skill.write_text("本地修订", encoding="utf8")
         self.cli("doctor", False)

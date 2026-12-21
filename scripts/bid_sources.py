@@ -3,9 +3,8 @@
 import hashlib
 import os
 from pathlib import Path
-import re
 import shutil
-import sqlite3
+import bid_rag
 import tempfile
 import uuid
 
@@ -157,88 +156,13 @@ def ingest(project, role, paths):
     return records, report
 
 
-def chunks(text):
-    title, buf, length, start = "", [], 0, 1
-    for i, line in enumerate(text.splitlines(), 1):
-        heading = re.match(r"^#{1,6}\s+(.+)", line)
-        if buf and (heading or length + len(line) > 900):
-            yield title, start, i - 1, "\n".join(buf)
-            buf, length = [], 0
-        if heading:
-            title = heading[1]
-        if len(line) > 900:
-            for offset in range(0, len(line), 820):
-                yield title, i, i, line[offset : offset + 900]
-            continue
-        if not buf:
-            start = i
-        buf.append(line)
-        length += len(line) + 1
-    if buf:
-        yield title, start, i, "\n".join(buf)
-
-
 def index(project, records, builtin):
-    roots = [
-        (k, r["role"], Path(r["original"]).name, project / r["text"])
-        for k, r in records.items()
-        if r["active"] and "text" in r and r["role"] != "style"
-    ]
-    if builtin:
-        knowledge = Path(__file__).resolve().parents[1] / "knowledge"
-        roots.extend(
-            (str(p.relative_to(knowledge)), "builtin", p.name, p)
-            for p in knowledge.rglob("*.md")
-            if p.name != "README.md"
-        )
-    if (project / "work/index.sqlite").is_symlink():
-        raise ValueError("索引路径不能为符号链接")
-    db = sqlite3.connect(project / "work/index.sqlite")
-    try:
-        with db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS chunks(source,role,file,title,start,end,body)"
-            )
-            db.execute("DELETE FROM chunks")
-            for key, role, name, path in roots:
-                db.executemany(
-                    "INSERT INTO chunks VALUES(?,?,?,?,?,?,?)",
-                    (
-                        (key, role, name, *c)
-                        for c in chunks(path.read_text(encoding="utf8"))
-                    ),
-                )
-    finally:
-        db.close()
+    return bid_rag.rebuild(project, records, builtin)
 
 
-def search(project, terms, role=None, limit=6):
-    import heapq
+def search(project, terms, role=None, limit=6, **options):
+    return bid_rag.Retrieval(project).search(terms, role, limit, **options)
 
-    terms = {q.strip().casefold() for q in terms if q.strip()}
-    if limit <= 0:
-        raise ValueError("返回条数必须为正数")
-    if not terms:
-        raise ValueError("请提供检索词")
 
-    def matches(db):
-        db.row_factory = sqlite3.Row
-        for r in db.execute(
-            "SELECT * FROM chunks WHERE ? IS NULL OR role=?", (role, role)
-        ):
-            title = (r["file"] + r["title"]).casefold()
-            body = r["body"].casefold()
-            score = sum(
-                5 * (t in title) + 8 * (t in body) + min(body.count(t), 4)
-                for t in terms
-            )
-            if score:
-                yield dict(r, score=score)
-
-    if (project / "work/index.sqlite").is_symlink():
-        raise ValueError("索引路径不能为符号链接")
-    db = sqlite3.connect(project / "work/index.sqlite")
-    try:
-        return heapq.nlargest(limit, matches(db), key=lambda r: r["score"])
-    finally:
-        db.close()
+def fetch(project, chunk_id, **options):
+    return bid_rag.Retrieval(project).fetch(chunk_id, **options)

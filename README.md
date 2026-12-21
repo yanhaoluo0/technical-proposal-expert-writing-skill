@@ -44,7 +44,7 @@ python3 offline.py install
 python3 offline.py doctor
 ```
 
-也可追加 `--agent claude`、`--agent cursor` 或 `--dest 完整目录`。更新时从新版解压目录运行 `python3 offline.py update`。此入口强制 uv 离线、禁用远程索引及 Python 下载，缺失依赖会停止。保留离线包供日后诊断。离线部署覆盖本地 Skill 和 Python 工具，模型与内部检索服务需由宿主环境提供。
+也可追加 `--agent claude`、`--agent cursor` 或 `--dest 完整目录`。更新时从新版解压目录运行 `python3 offline.py update`。此入口强制 uv 离线、禁用远程索引及 Python 下载，缺失依赖会停止。保留离线包供日后诊断。离线安装包覆盖本地 Skill 和 Python 工具。启用混合检索时另行解压模型包，无需部署检索服务。负责生成标书正文的大语言模型由宿主环境提供。
 
 ## 开发与验证
 
@@ -65,6 +65,82 @@ uv export --locked --only-group runtime --no-annotate --no-header -o requirement
 ```
 
 按页数限制自动复核还需要 soffice 和可用中文字体。通过项目内的 .venv 运行，不要将环境或私有项目打包进 Skill。可参考[设计与验收用例](docs/技术标写作系统设计.md)、[排版样稿](docs/prototype/技术标排版样稿.md)。项目默认独立保存，建议在仓库外创建。不要让旧索引脚本接触原件。
+
+## 1.2 离线 Embedding、混合检索与 Reranker
+
+**首次部署**分两包。代码和依赖通过上面的安装包部署；模型压缩包独立存放，多个项目可共用一份。内网机器上解压后保留 models 目录。无需网络账号、模型服务或 API Key。未主动创建向量索引的项目沿用原词法检索。外部只能查询的库不在此流程中。
+
+在有网络的准备机器从仓库运行以下命令。下载器只访问固定版本的公开模型文件，按 SHA-256 核对后打包。此步骤不读取项目资料。若已有权重，添加 --verify-only 禁止下载。使用或分发前核对模型来源及组织授权，权重不会进入 Git。
+
+```bash
+uv sync --locked
+uv run --locked python scripts/prepare_models.py dist/models --zip dist/technical-proposal-models-1.2.zip
+```
+
+**内网使用**在安装好的 Skill 目录运行。以下 P 是已有项目，M 是已解压的模型目录。新项目先 init/import。所有命令直接使用安装时的解释器，不在内网执行 uv sync。Windows 改用 .venv/Scripts/python.exe。
+
+```bash
+P="/工作/甲项目.bid"
+M="/离线模型/models"
+.venv/bin/python scripts/bid.py "$P" index
+.venv/bin/python scripts/bid.py "$P" vectors --models "$M" --encoder bge-small-zh-v1.5 --profile quality
+.venv/bin/python scripts/bid.py "$P" search "断线重连后怎样避免重复生成工单" --limit 10
+.venv/bin/python scripts/bid.py "$P" context T1
+```
+
+**百万切片方案**。将上面的 vectors 命令换为下列命令。模型根目录也可设为环境变量 BID_MODELS。后续新增、停用或重新索引资料后先运行 vectors 更新，复用同模型、同版本文档。切换编码器需重新生成全部向量。更新期间预留第二份向量文件的空间。同一项目串行写入，写后重开 reader。
+
+```bash
+.venv/bin/python scripts/bid.py "$P" vectors --models "$M" --encoder potion-multilingual-128M --profile fast
+.venv/bin/python scripts/bid.py "$P" search "设备断开后如何恢复同步" --mode quality
+```
+
+| 配置 | 实现与边界 |
+|---|---|
+| bge-small-zh-v1.5 | 中文默认，512 维，量化 ONNX，CLS 向量，查询带检索前缀，最长 512 tokens |
+| potion-multilingual-128M | 大库，256 维，静态词向量取均值，全文编码 |
+| dense | 按角色和资料限定连续范围，内存映射的 float32 归一化矩阵精确内积 Top K。百万条 256 维约 1.02 GB，扫描成本随库规模线性增长 |
+| hybrid | 两路分别召回至少 40 条，按切片 ID 做 RRF 融合，常数 20 |
+| fast | mMARCO MiniLM，通常重排 12 条，每对最多 160 tokens |
+| quality | BGE Reranker Base，通常重排 20 条，每对最多 512 tokens |
+
+切换 --mode 可选 lexical、dense、hybrid、fast、quality 或 auto。auto 使用项目记录，未建向量时用 lexical。--exact 强制词法。形如 req123456 的单一编号在混合模式下直接走词法。重排结果按交叉编码器与原融合名次做 7:3 加权倒数排名。分页请求合计最多 100，候选深度会随请求数扩大。语义相近不等于支持结论，命中后仍须 fetch 回读。模型来自 [Potion](https://huggingface.co/minishlab/potion-multilingual-128M)、[BGE-small-zh](https://huggingface.co/Xenova/bge-small-zh-v1.5)、[mMARCO](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1)、[BGE reranker](https://huggingface.co/Xenova/bge-reranker-base)，固定版本与摘要见 scripts/bid_vectors.py。
+
+Python 侧在已建向量的项目中调用 `reader.search("业务恢复", mode="quality", limit=10)`。建议长驻同一个 Retrieval 复用模型，CLI 每次新进程需要重新载入权重。项目向量、检索记录和原文均按原始资料权限管理。参见[评测说明与复现](docs/hybrid-evaluation.md)。
+
+## 1.1 本地 search / fetch
+
+安装或升级后，在现有技术标项目上先运行一次 index。不要把原始资料目录当作项目路径。新项目通过 init 与 import 导入用户选择的副本后自动建立索引。
+
+```bash
+# 在 Skill 根目录执行。P 指向已有的 .bid 项目。
+.venv/bin/python scripts/bid.py "$P" index
+.venv/bin/python scripts/bid.py "$P" search "工单重试" "重复受理" --limit 10
+.venv/bin/python scripts/bid.py "$P" fetch "上一步返回的切片ID" --neighbors 1
+.venv/bin/python scripts/bid.py "$P" context T1
+```
+
+Python 调用示例（在 Skill 根目录，使用同一虚拟环境）：
+
+```python
+from scripts.bid_rag import Retrieval
+
+reader = Retrieval("甲项目.bid")
+hits = reader.search(["主备切换", "恢复时间目标"], role="tender", limit=10)
+if hits:
+    evidence = reader.fetch(hits[0]["id"], neighbors=1, role="tender")
+    print(evidence["file"], evidence["start"], evidence["body"])
+```
+
+进程内可复用 reader，更新资料或索引后须重新打开。索引位于项目 work/rag-v1，使用 Tantivy 倒排索引、中文双字、英文和数字、BM25、标题与短语加权、有限的技术同义和关联词扩展。适合本地离线技术文档。未建向量时只走本地词法检索。单字在连续中文中的召回有限，推荐完整技术词和条款编号。查阅[命令说明](references/bid-commands.md)了解过滤、版本、证据引用和自动检索。输入文档、索引和评审记录都应留在授权项目目录。
+
+### 百万切片验收
+
+```bash
+uv run --locked python scripts/bench_rag.py --chunks 1000000 --requests 1200 --report report.json
+```
+
+生成固定随机种子的 1 万份合成中文工作文本，每份 100 节。临时目录默认自动清理，使用 --keep 新目录可保留并通过 --reuse 复测。报告文件须不存在。运行在单进程串行环境，预热 30 次 search 和 20 次 fetch，搜索 Top 10，六类请求等量（高频词、短语、编号、角色过滤、无命中、多词）。fetch 随机选非首尾切片，逐条回读前中后三段。延迟按最近秩计算，search P95 超过 500 ms 或 fetch P95 超过 100 ms 时非零退出。另计每次独立启动 CLI 的进程耗时，操作系统文件缓存未清空。见[本机实测报告](docs/retrieval-benchmark.json)。该测试不含模型推理、文档解析、全章 context 或多用户并发，不代表真实资料相关性。可用 scripts/test_rag.py 的内置卡片 Top 3 用例扩展业务评测。
 
 ## 其他文种和旧版索引说明
 

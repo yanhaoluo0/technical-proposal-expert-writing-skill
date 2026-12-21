@@ -13,6 +13,7 @@ import sys
 import tempfile
 import uuid
 
+import bid_rag
 import bid_sources as sources
 from bid_word import blocks, build
 
@@ -88,7 +89,7 @@ def validate(plan):
     return low, high
 
 
-def read_task(root, plan, records, t, digests):
+def read_task(root, plan, records, t, digests, reader):
     folder = root / "chapters" / t["id"]
     latest = max(folder.glob("*.md"), default=None)
     body = latest.read_text(encoding="utf8") if latest else ""
@@ -105,6 +106,21 @@ def read_task(root, plan, records, t, digests):
             refs[key] = digests[key]
         else:
             errors.append(f"无法读取 {key}")
+    pinned = []
+    for citation in t.get("citations", []):
+        try:
+            hit = reader.fetch(citation["id"], neighbors=0)
+            if hit["role"] != "builtin" and hit["source"] not in t.get("sources", []):
+                errors.append(f"证据未关联来源 {hit['source']}")
+            if not citation["quote"].strip() or citation["quote"] not in hit["body"]:
+                errors.append(f"引文不符 {hit['id']}")
+            if not citation["claim"].strip():
+                errors.append(f"未说明依据支持的结论 {hit['id']}")
+            pinned.append(hit)
+        except (ValueError, OSError) as exc:
+            errors.append(f"证据无法核验 {exc}")
+    if t.get("require_citations") and not pinned:
+        errors.append("缺少经 fetch 核对的证据")
     context = dict(
         project=plan["title"],
         task=t,
@@ -168,6 +184,7 @@ def read_task(root, plan, records, t, digests):
         issues=errors,
         stamp=stamp,
         context=context,
+        pinned=pinned,
         body=body,
         review=review,
     )
@@ -176,7 +193,12 @@ def read_task(root, plan, records, t, digests):
 def inspect(root, plan, records):
     low, high = validate(plan)
     digests = {}
-    items = [read_task(root, plan, records, t, digests) for t in plan["tasks"]]
+    reader = (
+        bid_rag.Retrieval(root)
+        if any(t.get("citations") for t in plan["tasks"])
+        else None
+    )
+    items = [read_task(root, plan, records, t, digests, reader) for t in plan["tasks"]]
     issues = list(plan.get("blockers", []))
     total = sum(i["count"] for i in items)
     if total < low or high and total > high:
@@ -242,7 +264,7 @@ def inspect(root, plan, records):
             {
                 k: v
                 for k, v in i.items()
-                if k not in ("body", "review", "context", "stamp")
+                if k not in ("body", "review", "context", "stamp", "pinned")
             }
             for i in items
         ],
@@ -379,6 +401,39 @@ def execute(args):
         cfg.get("kind") == "technical-proposal" and cfg["version"] == 1,
         "项目版本不兼容",
     )
+    if cmd == "vectors":
+        import bid_vectors
+
+        old = root / "work/vectors.json"
+        config = load(old) if old.exists() else {}
+        models = args.models or os.environ.get("BID_MODELS") or config.get("models")
+        if not models:
+            raise ValueError("请指定 --models 本地模型目录")
+        return bid_vectors.build(
+            bid_rag.Retrieval(root),
+            models,
+            args.encoder or config.get("encoder", bid_vectors.BGE),
+            args.profile or config.get("profile", "quality"),
+        )
+    if cmd == "search":
+        return sources.search(
+            root,
+            args.terms,
+            args.role,
+            args.limit,
+            source=args.source,
+            exact=args.exact,
+            offset=args.offset,
+            mode=args.mode,
+        )
+    if cmd == "fetch":
+        return sources.fetch(
+            root,
+            args.chunk_id,
+            neighbors=args.neighbors,
+            role=args.role,
+            source=args.source,
+        )
     records = load(root / MANIFEST)
     if cmd == "style":
         from docx import Document
@@ -447,10 +502,12 @@ def execute(args):
                 ):
                     plan["basis_confirmed"] = False
                     store(root / PLAN, plan)
-        sources.index(root, records, cfg["builtin"])
-        return result or cfg
-    if cmd == "search":
-        return sources.search(root, args.terms, args.role, args.limit)
+        result["index"] = sources.index(root, records, cfg["builtin"])
+        if (root / "work/vectors.json").exists():
+            result["vectors"] = (
+                "向量版本待更新，请在本批导入或停用完成后运行 vectors，更新前仅允许显式 lexical 检索"
+            )
+        return {**cfg, **result}
     plan = json.load(sys.stdin) if cmd == "plan" else load(root / PLAN)
     validate(plan)
     for task in plan["tasks"]:
@@ -483,6 +540,10 @@ def execute(args):
                 if i is not current
             ]
             current["warnings"] = [w for w in summary["warnings"] if args.task in w]
+            if not args.no_search:
+                current["retrieval"] = bid_rag.Retrieval(root).for_task(
+                    current["context"]
+                )
             return current
         report = json.load(sys.stdin)
         check(report["stamp"] == current["stamp"], "评审版本已变化")
@@ -518,16 +579,39 @@ def main():
     s.add_argument("terms", nargs="+")
     s.add_argument("--limit", type=int, default=6)
     s.add_argument("--role", choices=(*sources.ROLES, "builtin"))
+    v = sub.add_parser("vectors")
+    v.add_argument("--models", type=Path)
+    v.add_argument(
+        "--encoder", choices=("potion-multilingual-128M", "bge-small-zh-v1.5")
+    )
+    v.add_argument("--profile", choices=("fast", "hybrid", "quality"))
+    s.add_argument(
+        "--mode",
+        default="auto",
+        choices=("auto", "lexical", "dense", "hybrid", "fast", "quality"),
+    )
+    s.add_argument("--source")
+    s.add_argument("--exact", action="store_true")
+    s.add_argument("--offset", type=int, default=0)
+    fetch = sub.add_parser("fetch")
+    fetch.add_argument("chunk_id")
+    fetch.add_argument("--neighbors", type=int, default=1)
+    fetch.add_argument("--role", choices=(*sources.ROLES, "builtin"))
+    fetch.add_argument("--source")
     sub.add_parser("plan", help="从标准输入载入 JSON 计划")
     sub.add_parser("status")
     for name in ("context", "save", "review"):
-        sub.add_parser(name).add_argument("task")
+        action = sub.add_parser(name)
+        action.add_argument("task")
+        if name == "context":
+            action.add_argument("--no-search", action="store_true")
     sub.add_parser("export").add_argument("--draft", action="store_true")
     args = p.parse_args()
     try:
         print(json.dumps(execute(args), ensure_ascii=False, indent=2))
     except (
         ValueError,
+        RuntimeError,
         KeyError,
         TypeError,
         OSError,

@@ -4,11 +4,6 @@ import argparse
 import re
 from pathlib import Path
 
-from docx import Document
-from docx.enum.text import WD_ALIGN_PARAGRAPH as Align
-from docx.oxml.ns import qn
-from docx.shared import Cm, Pt, RGBColor
-
 
 def blocks(text):
     """空行分段，# 为文档题名，## 至 ##### 为四级标题。"""
@@ -41,6 +36,11 @@ def build(
     sizes=(20, 16, 14, 12, 12),
     chapter_break=True,
 ):
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH as Align
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt, RGBColor
+
     doc = Document()
     doc.core_properties.author = ""
     doc.core_properties.comments = ""

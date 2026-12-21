@@ -35,6 +35,8 @@ def payload():
         "requirements.txt",
         "scripts/bid.py",
         "scripts/bid_sources.py",
+        "scripts/bid_rag.py",
+        "scripts/bid_vectors.py",
         "scripts/bid_word.py",
         "scripts/index_materials.py",
     ]
